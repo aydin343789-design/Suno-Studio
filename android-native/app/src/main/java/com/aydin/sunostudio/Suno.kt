@@ -354,6 +354,12 @@ object Suno {
         if (downloadUrl.isBlank()) downloadUrl = audioUrl
         if (downloadUrl.isBlank()) return "سرویس لینک دانلود برنگرداند"
 
+        // 3a) first try the service's own proxy or its returned download URL.
+        val problems = ArrayList<String>()
+        fun hostTag(u: String) = try {
+            URL(if (u.startsWith("http")) u else IO_BASE + u).host
+        } catch (_: Exception) { "?" }
+
         val c3 = if (direct) {
             val b = JSONObject().put("url", downloadUrl).put("filename", fileName).toString()
             ioConn("/api/proxy/file", "POST", b, "audio/mpeg,audio/*;q=0.9,*/*;q=0.8", 180000)
@@ -362,17 +368,36 @@ object Suno {
         }
         try {
             val err = ioStream(c3, dest, onProgress)
-            if (err == null || audioUrl.isBlank() || audioUrl == downloadUrl) return err?.let { "دریافت فایل: $it" }
+            if (err == null) return null
+            problems.add((if (direct) "proxy" else hostTag(downloadUrl)) + ": " + err)
+        } catch (e: Exception) {
+            problems.add("proxy: " + (e.message ?: e.javaClass.simpleName).take(80))
         } finally {
             c3.disconnect()
         }
 
-        val c4 = ioConn(audioUrl, "GET", null, "audio/mpeg,audio/*;q=0.9,*/*;q=0.8", 180000)
-        try {
-            return ioStream(c4, dest, onProgress)?.let { "دریافت فایل: $it" }
-        } finally {
-            c4.disconnect()
+        // 3b) fallback: try the audio/download URLs directly, then through the page WebView.
+        val urls = LinkedHashSet<String>()
+        if (audioUrl.startsWith("http")) urls.add(audioUrl)
+        if (downloadUrl.startsWith("http")) urls.add(downloadUrl)
+        for (u in urls) {
+            val browser = info.web
+            val cookies = browser?.cookieHeader(u) ?: ""
+            val ua = browser?.userAgent ?: Net.UA
+            val directError = fetch(u, dest, ua, cookies, onProgress)
+            if (directError == null && sniffExtension(dest) != null && dest.length() >= 50_000L) {
+                return null
+            }
+            problems.add(hostTag(u) + " مستقیم: " + (directError ?: "فایل صوتی معتبر نبود"))
+            if (browser != null) {
+                val browserError = browser.fetchViaPage(u, dest, onProgress)
+                if (browserError == null && sniffExtension(dest) != null && dest.length() >= 50_000L) {
+                    return null
+                }
+                problems.add(hostTag(u) + " مرورگر: " + (browserError ?: "فایل صوتی معتبر نبود").take(60))
+            }
         }
+        return "دریافت فایل: " + problems.joinToString(" | ")
     }
 
     /**
