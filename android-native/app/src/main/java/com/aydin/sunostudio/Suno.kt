@@ -184,8 +184,39 @@ object Suno {
                 }
             }
 
-            // C) Prefer the bundled yt-dlp Suno extractor before any third-party proxy.
-            // C) yt-dlp
+            // C0) sunodownload.io public-track download API.
+            onProgress(-1f, "دریافت از سرویس Suno…")
+            try {
+                val ioError = downloadViaSunoDownloadIo(info, tmp) { p ->
+                    onProgress(p, "دریافت از سرویس Suno…")
+                }
+                if (ioError == null) {
+                    val ok = publishIfAudio(ctx, info, tmp, errors)
+                    if (ok != null) return ok
+                } else {
+                    errors.add("sunodownload.io: $ioError")
+                }
+            } catch (e: Throwable) {
+                errors.add("sunodownload.io: " + (e.message ?: e.javaClass.simpleName).take(120))
+            }
+
+            // C) Third-party downloader fallback, only after the direct and io paths.
+            onProgress(-1f, "تلاش از مسیر جایگزین Suno…")
+            try {
+                val proxyError = downloadViaService(info, tmp) { p ->
+                    onProgress(p, "دریافت از سرویس جایگزین Suno…")
+                }
+                if (proxyError == null) {
+                    val ok = publishIfAudio(ctx, info, tmp, errors)
+                    if (ok != null) return ok
+                } else {
+                    errors.add("سرویس جایگزین: $proxyError")
+                }
+            } catch (e: Throwable) {
+                errors.add("سرویس جایگزین: " + (e.message ?: e.javaClass.simpleName).take(120))
+            }
+
+            // D) Bundled yt-dlp extractor.
             if (Engine.state == Engine.State.READY) {
                 onProgress(-1f, "تلاش با موتور دانلود…")
                 try {
@@ -206,24 +237,6 @@ object Suno {
                 errors.add("موتور دانلود آماده نبود")
             }
 
-            // D) Third-party downloader fallback is only a last resort.
-            // D) Third-party downloader fallback. Its own server fetches the public Suno
-            // track; the app does not try to bypass Suno CDN access controls.
-            onProgress(-1f, "تلاش از مسیر جایگزین Suno…")
-            try {
-                val proxyError = downloadViaService(info, tmp) { p ->
-                    onProgress(p, "دریافت از سرویس جایگزین Suno…")
-                }
-                if (proxyError == null) {
-                    val ok = publishIfAudio(ctx, info, tmp, errors)
-                    if (ok != null) return ok
-                } else {
-                    errors.add("سرویس جایگزین: $proxyError")
-                }
-            } catch (e: Throwable) {
-                errors.add("سرویس جایگزین: " + (e.message ?: e.javaClass.simpleName).take(120))
-            }
-
             throw IllegalStateException(
                 "دانلود انجام نشد.\n" + errors.distinct().joinToString("\n") +
                     "\nاگر صفحهٔ آهنگ عمومی است، این خطا لزوماً به معنی خصوصی بودن آن نیست؛ اتصال و سرویس دانلود را بررسی کنید."
@@ -234,6 +247,133 @@ object Suno {
         }
     }
 
+
+    private const val IO_BASE = "https://sunodownload.io"
+
+    private fun ioConn(pathOrUrl: String, method: String, jsonBody: String?, accept: String, readMs: Int): HttpURLConnection {
+        val full = if (pathOrUrl.startsWith("http")) pathOrUrl else IO_BASE + pathOrUrl
+        val c = URL(full).openConnection() as HttpURLConnection
+        c.instanceFollowRedirects = true
+        c.connectTimeout = 20000
+        c.readTimeout = readMs
+        c.requestMethod = method
+        c.setRequestProperty("User-Agent", Net.UA)
+        c.setRequestProperty("Accept", accept)
+        c.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+        c.setRequestProperty("Origin", IO_BASE)
+        c.setRequestProperty("Referer", "$IO_BASE/")
+        if (jsonBody != null) {
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+        }
+        return c
+    }
+
+    private fun ioErrorText(c: HttpURLConnection, status: Int): String {
+        val body = try { c.errorStream?.bufferedReader()?.use { it.readText().take(300) } } catch (_: Exception) { null }
+        val msg = try { JSONObject(body ?: "").optString("error") } catch (_: Exception) { "" }
+        return if (status == 429) "تعداد درخواست زیاد است؛ کمی بعد دوباره تلاش کنید"
+        else "HTTP $status" + if (msg.isNotBlank()) " ($msg)" else ""
+    }
+
+    private fun ioStream(c: HttpURLConnection, dest: File, onProgress: (Float) -> Unit): String? {
+        val status = c.responseCode
+        if (status !in 200..299) return ioErrorText(c, status)
+        val type = (c.contentType ?: "").lowercase()
+        if (type.startsWith("text/") || type.contains("json")) {
+            val d = try { c.inputStream.bufferedReader().use { it.readText().take(160) } } catch (_: Exception) { "" }
+            return "پاسخ متنی به‌جای فایل صوتی: $d"
+        }
+        val total = c.contentLengthLong
+        var done = 0L
+        c.inputStream.use { input ->
+            dest.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    done += n
+                    if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+                }
+                out.flush()
+            }
+        }
+        if (done < 50_000L) return "فایل دریافتی خیلی کوچک بود ($done bytes)"
+        if (sniffExtension(dest) == null) return "خروجی فایل صوتی معتبر نبود ($type)"
+        return null
+    }
+
+    /**
+     * Public-track API flow:
+     * GET /api/suno/download?url=<song>&format=mp3
+     * POST /api/suno/download {url, format, filename}
+     * Then fetch the returned downloadUrl/audioUrl.
+     */
+    private fun downloadViaSunoDownloadIo(info: SunoInfo, dest: File, onProgress: (Float) -> Unit): String? {
+        val encoded = URLEncoder.encode(info.page, "UTF-8")
+        var fileName = Store.safeName(info.title, "suno-" + info.id.take(8)) + ".mp3"
+        var audioUrl = ""
+
+        val c1 = ioConn("/api/suno/download?url=$encoded&format=mp3", "GET", null, "application/json", 30000)
+        try {
+            val st = c1.responseCode
+            if (st !in 200..299) return "مرحلهٔ اطلاعات: " + ioErrorText(c1, st)
+            val j = try {
+                JSONObject(c1.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(256_000) })
+            } catch (_: Exception) {
+                return "پاسخ اطلاعات قابل‌خواندن نبود"
+            }
+            if (j.optString("error").isNotBlank()) return j.optString("error").take(140)
+            j.optString("defaultFilename").takeIf { it.isNotBlank() }?.let { fileName = it }
+            audioUrl = j.optString("audioUrl")
+        } finally {
+            c1.disconnect()
+        }
+
+        var downloadUrl = ""
+        var direct = false
+        val body2 = JSONObject().put("url", info.page).put("format", "mp3").put("filename", fileName).toString()
+        val c2 = ioConn("/api/suno/download", "POST", body2, "application/json", 60000)
+        try {
+            val st = c2.responseCode
+            if (st in 200..299) {
+                val j = JSONObject(c2.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(256_000) })
+                downloadUrl = j.optString("downloadUrl")
+                direct = j.optBoolean("direct", false)
+                j.optString("filename").takeIf { it.isNotBlank() }?.let { fileName = it }
+            } else if (audioUrl.isBlank()) {
+                return "مرحلهٔ لینک دانلود: " + ioErrorText(c2, st)
+            }
+        } catch (e: Exception) {
+            if (audioUrl.isBlank()) return "مرحلهٔ لینک دانلود: " + (e.message ?: e.javaClass.simpleName).take(100)
+        } finally {
+            c2.disconnect()
+        }
+        if (downloadUrl.isBlank()) downloadUrl = audioUrl
+        if (downloadUrl.isBlank()) return "سرویس لینک دانلود برنگرداند"
+
+        val c3 = if (direct) {
+            val b = JSONObject().put("url", downloadUrl).put("filename", fileName).toString()
+            ioConn("/api/proxy/file", "POST", b, "audio/mpeg,audio/*;q=0.9,*/*;q=0.8", 180000)
+        } else {
+            ioConn(downloadUrl, "GET", null, "audio/mpeg,audio/*;q=0.9,*/*;q=0.8", 180000)
+        }
+        try {
+            val err = ioStream(c3, dest, onProgress)
+            if (err == null || audioUrl.isBlank() || audioUrl == downloadUrl) return err?.let { "دریافت فایل: $it" }
+        } finally {
+            c3.disconnect()
+        }
+
+        val c4 = ioConn(audioUrl, "GET", null, "audio/mpeg,audio/*;q=0.9,*/*;q=0.8", 180000)
+        try {
+            return ioStream(c4, dest, onProgress)?.let { "دریافت فایل: $it" }
+        } finally {
+            c4.disconnect()
+        }
+    }
 
     /**
      * Uses the same public API endpoints referenced by the supplied Suno downloader page:
