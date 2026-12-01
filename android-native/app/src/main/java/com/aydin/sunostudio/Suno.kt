@@ -184,24 +184,8 @@ object Suno {
                 }
             }
 
-            // C) Third-party downloader fallback. Its own server fetches the public Suno
-            // track; the app does not try to bypass Suno CDN access controls.
-            onProgress(-1f, "تلاش از مسیر جایگزین Suno…")
-            try {
-                val proxyError = downloadViaService(info, tmp) { p ->
-                    onProgress(p, "دریافت از سرویس جایگزین Suno…")
-                }
-                if (proxyError == null) {
-                    val ok = publishIfAudio(ctx, info, tmp, errors)
-                    if (ok != null) return ok
-                } else {
-                    errors.add("سرویس جایگزین: $proxyError")
-                }
-            } catch (e: Throwable) {
-                errors.add("سرویس جایگزین: " + (e.message ?: e.javaClass.simpleName).take(120))
-            }
-
-            // D) yt-dlp
+            // C) Prefer the bundled yt-dlp Suno extractor before any third-party proxy.
+            // C) yt-dlp
             if (Engine.state == Engine.State.READY) {
                 onProgress(-1f, "تلاش با موتور دانلود…")
                 try {
@@ -220,6 +204,24 @@ object Suno {
                 }
             } else {
                 errors.add("موتور دانلود آماده نبود")
+            }
+
+            // D) Third-party downloader fallback is only a last resort.
+            // D) Third-party downloader fallback. Its own server fetches the public Suno
+            // track; the app does not try to bypass Suno CDN access controls.
+            onProgress(-1f, "تلاش از مسیر جایگزین Suno…")
+            try {
+                val proxyError = downloadViaService(info, tmp) { p ->
+                    onProgress(p, "دریافت از سرویس جایگزین Suno…")
+                }
+                if (proxyError == null) {
+                    val ok = publishIfAudio(ctx, info, tmp, errors)
+                    if (ok != null) return ok
+                } else {
+                    errors.add("سرویس جایگزین: $proxyError")
+                }
+            } catch (e: Throwable) {
+                errors.add("سرویس جایگزین: " + (e.message ?: e.javaClass.simpleName).take(120))
             }
 
             throw IllegalStateException(
