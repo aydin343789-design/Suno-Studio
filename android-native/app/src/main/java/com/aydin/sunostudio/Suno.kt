@@ -248,7 +248,14 @@ object Suno {
             infoConn.setRequestProperty("Accept", "application/json")
             infoConn.setRequestProperty("Referer", "$base/fa/")
             val status = infoConn.responseCode
-            if (status !in 200..299) return "بررسی آهنگ: HTTP $status"
+            if (status !in 200..299) {
+                // Preserve a short server diagnostic without exposing request headers/cookies.
+                val detail = try {
+                    infoConn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(240) }
+                } catch (_: Exception) { null }
+                return "مرحله اطلاعات سرویس: HTTP $status" +
+                    if (detail.isNullOrBlank()) "" else " (${detail.replace(Regex("\\s+"), " ").take(180)})"
+            }
             val body = infoConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(256_000) }
             val json = try { JSONObject(body) } catch (_: Exception) {
                 return "پاسخ اطلاعات آهنگ قابل‌خواندن نبود"
