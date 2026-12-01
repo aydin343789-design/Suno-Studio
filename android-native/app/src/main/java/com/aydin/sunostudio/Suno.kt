@@ -131,12 +131,14 @@ object Suno {
             }
         }
 
+        // Prefer URLs explicitly containing this track UUID. Some current Suno CDN URLs
+        // are opaque/signed and no longer repeat the UUID; only accept those as a fallback
+        // when the public page exposed exactly one media URL, avoiding recommendation audio.
+        val validMedia = found.filter { mediaHostOk(it) }.distinct()
+        val trackMatches = validMedia.filter { it.lowercase().contains(id) }
+        val selected = if (trackMatches.isNotEmpty()) trackMatches else if (validMedia.size == 1) validMedia else emptyList()
         val candidates = ArrayList<String>()
-        for (c in found) {
-            if (!mediaHostOk(c)) continue
-            if (id.isNotEmpty() && !c.lowercase().contains(id)) continue
-            if (!candidates.contains(c)) candidates.add(c)
-        }
+        candidates.addAll(selected)
         // Do not invent a CDN URL from the song UUID. Suno media URLs are signed/managed
         // and a guessed cdn1.suno.ai/{id}.mp3 commonly returns HTTP 403.
         if (id.isBlank()) {
@@ -222,7 +224,7 @@ object Suno {
 
             throw IllegalStateException(
                 "دانلود انجام نشد.\n" + errors.distinct().joinToString("\n") +
-                    "\nمطمئن شوید آهنگ در Suno روی حالت Public است و اینترنت/VPN وصل است."
+                    "\nاگر صفحهٔ آهنگ عمومی است، این خطا لزوماً به معنی خصوصی بودن آن نیست؛ اتصال و سرویس دانلود را بررسی کنید."
             )
         } finally {
             web?.close()
@@ -261,7 +263,10 @@ object Suno {
                 return "پاسخ اطلاعات آهنگ قابل‌خواندن نبود"
             }
             if (!json.optBoolean("ok", false)) {
-                return json.optString("error").ifBlank { "سرویس آهنگ را تأیید نکرد" }.take(140)
+                val serviceMessage = json.optString("error").ifBlank { "سرویس آهنگ را تأیید نکرد" }
+                return if (serviceMessage.contains("private or unlisted", ignoreCase = true))
+                    "سرویس واسط آهنگ عمومی را تشخیص نداد؛ خصوصی بودن آن تأیید نشده است (پاسخ 403 سرویس)."
+                else serviceMessage.take(140)
             }
         } finally {
             infoConn.disconnect()
