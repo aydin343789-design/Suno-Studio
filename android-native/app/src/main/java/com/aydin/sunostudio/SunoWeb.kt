@@ -53,14 +53,23 @@ class SunoWeb(private val act: Activity) {
         (function(){
           function m(k){var e=document.querySelector('meta[property="'+k+'"],meta[name="'+k+'"]');return e?(e.content||''):'';}
           var found=[];
+          function audioUrl(u){return /^https:\/\//i.test(u)&&
+            /(?:cdn\d*\.suno\.ai|[a-z0-9.-]+\.cloudfront\.net)/i.test(u)&&
+            /\.(?:mp3|m4a|wav)(?:[?#]|$)/i.test(u);}
+          try{
+            document.querySelectorAll('audio, audio source, video source').forEach(function(e){
+              var u=e.currentSrc||e.src||e.getAttribute('src')||'';
+              if(audioUrl(u))found.push(u);
+            });
+          }catch(e){}
           try{performance.getEntriesByType('resource').forEach(function(r){
-            if(/cdn\d*\.suno\.ai/.test(r.name)&&/\.(mp3|m4a|wav)/.test(r.name)){found.push(r.name);}
+            if(audioUrl(r.name))found.push(r.name);
           });}catch(e){}
           try{
             var html=document.documentElement.innerHTML;
-            var re=/https:(?:\\\/|\/){2}cdn\d*\.suno\.ai(?:\\\/|\/)[^"'\\\s<>]+?\.(?:mp3|m4a|wav)/g;
+            var re=/https:(?:\\\/|\/){2}(?:cdn\d*\.suno\.ai|[a-z0-9.-]+\.cloudfront\.net)(?:\\\/|\/)[^"'\\\s<>]+?\.(?:mp3|m4a|wav)(?:\?[^"'\\\s<>]*)?/gi;
             var x;var n=0;
-            while((x=re.exec(html))!==null&&n<20){found.push(x[0].split('\\/').join('/'));n++;}
+            while((x=re.exec(html))!==null&&n<30){found.push(x[0].split('\\/').join('/'));n++;}
           }catch(e){}
           return JSON.stringify({
             title:m('og:title')||document.title||'',
