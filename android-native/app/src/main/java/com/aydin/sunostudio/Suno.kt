@@ -260,6 +260,7 @@ object Suno {
         c.setRequestProperty("User-Agent", Net.UA)
         c.setRequestProperty("Accept", accept)
         c.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+        c.setRequestProperty("Connection", "close")
         c.setRequestProperty("Origin", IO_BASE)
         c.setRequestProperty("Referer", "$IO_BASE/")
         if (jsonBody != null) {
