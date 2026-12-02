@@ -250,10 +250,10 @@ object Suno {
 
     private const val IO_BASE = "https://sunodownload.io"
 
-    private fun ioConn(pathOrUrl: String, method: String, jsonBody: String?, accept: String, readMs: Int): HttpURLConnection {
+    private fun ioConn(pathOrUrl: String, method: String, jsonBody: String?, accept: String, readMs: Int, follow: Boolean = true): HttpURLConnection {
         val full = if (pathOrUrl.startsWith("http")) pathOrUrl else IO_BASE + pathOrUrl
         val c = URL(full).openConnection() as HttpURLConnection
-        c.instanceFollowRedirects = true
+        c.instanceFollowRedirects = follow
         c.connectTimeout = 20000
         c.readTimeout = readMs
         c.requestMethod = method
@@ -274,6 +274,7 @@ object Suno {
         val body = try { c.errorStream?.bufferedReader()?.use { it.readText().take(300) } } catch (_: Exception) { null }
         var msg = try { JSONObject(body ?: "").optString("error") } catch (_: Exception) { "" }
         if (msg.isBlank() && !body.isNullOrBlank()) msg = body.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().take(70)
+        if (status in 300..399) msg = "→ " + (c.getHeaderField("Location") ?: "").take(70)
         return if (status == 429) "تعداد درخواست زیاد است؛ کمی بعد دوباره تلاش کنید"
         else "HTTP $status" + if (msg.isNotBlank()) " ($msg)" else ""
     }
@@ -374,10 +375,27 @@ object Suno {
             }
         }
         val acceptAudio = "audio/mpeg,audio/*;q=0.9,*/*;q=0.8"
-        fun viaProxy(u: String) = ioConn(
-            "/api/proxy/file", "POST",
-            JSONObject().put("url", u).put("filename", fileName).toString(), acceptAudio, 180000
-        )
+        // POST that follows redirects by hand (HttpURLConnection does not resend a POST body).
+        fun viaProxy(u: String): HttpURLConnection {
+            val payload = JSONObject().put("url", u).put("filename", fileName).toString()
+            var target = "/api/proxy/file"
+            var c = ioConn(target, "POST", payload, acceptAudio, 180000, false)
+            var hops = 0
+            while (hops < 4) {
+                val st = c.responseCode
+                val loc = c.getHeaderField("Location")
+                if (st !in listOf(301, 302, 303, 307, 308) || loc.isNullOrBlank()) break
+                c.disconnect()
+                target = try {
+                    URL(URL(if (target.startsWith("http")) target else IO_BASE + target), loc).toString()
+                } catch (_: Exception) {
+                    break
+                }
+                c = ioConn(target, "POST", payload, acceptAudio, 180000, false)
+                hops++
+            }
+            return c
+        }
 
         // 3a) the route the service itself chose
         val first = attempt(if (direct) "proxy(direct)" else hostTag(downloadUrl)) {
