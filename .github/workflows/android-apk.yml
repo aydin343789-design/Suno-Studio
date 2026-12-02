@@ -1,4 +1,5 @@
 name: Build Suno Studio Android APK
+# Trigger a fresh APK build for the latest Suno downloader changes.
 on:
   workflow_dispatch:
   push:
