@@ -107,7 +107,7 @@ object Mp3 {
     }
 
     /** Returns null on success, otherwise a short error text. */
-    private fun runFfmpeg(
+    internal fun runFfmpeg(
         ctx: Context,
         input: File,
         output: File,
