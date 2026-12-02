@@ -272,11 +272,11 @@ object Suno {
 
     private fun ioErrorText(c: HttpURLConnection, status: Int): String {
         val body = try { c.errorStream?.bufferedReader()?.use { it.readText().take(300) } } catch (_: Exception) { null }
-        val msg = try { JSONObject(body ?: "").optString("error") } catch (_: Exception) { "" }
+        var msg = try { JSONObject(body ?: "").optString("error") } catch (_: Exception) { "" }
+        if (msg.isBlank() && !body.isNullOrBlank()) msg = body.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().take(70)
         return if (status == 429) "تعداد درخواست زیاد است؛ کمی بعد دوباره تلاش کنید"
         else "HTTP $status" + if (msg.isNotBlank()) " ($msg)" else ""
     }
-
     private fun ioStream(c: HttpURLConnection, dest: File, onProgress: (Float) -> Unit): String? {
         val status = c.responseCode
         if (status !in 200..299) return ioErrorText(c, status)
@@ -316,6 +316,7 @@ object Suno {
         var fileName = Store.safeName(info.title, "suno-" + info.id.take(8)) + ".mp3"
         var audioUrl = ""
 
+        // 1) info
         val c1 = ioConn("/api/suno/download?url=$encoded&format=mp3", "GET", null, "application/json", 30000)
         try {
             val st = c1.responseCode
@@ -332,6 +333,7 @@ object Suno {
             c1.disconnect()
         }
 
+        // 2) ask for the download link
         var downloadUrl = ""
         var direct = false
         val body2 = JSONObject().put("url", info.page).put("format", "mp3").put("filename", fileName).toString()
@@ -354,50 +356,69 @@ object Suno {
         if (downloadUrl.isBlank()) downloadUrl = audioUrl
         if (downloadUrl.isBlank()) return "سرویس لینک دانلود برنگرداند"
 
-        // 3a) first try the service's own proxy or its returned download URL.
+        // 3) fetch the audio. Several routes; every failure is reported with its host and reply.
         val problems = ArrayList<String>()
-        fun hostTag(u: String) = try {
-            URL(if (u.startsWith("http")) u else IO_BASE + u).host
-        } catch (_: Exception) { "?" }
+        fun hostTag(u: String) = try { URL(if (u.startsWith("http")) u else IO_BASE + u).host } catch (_: Exception) { "?" }
 
-        val c3 = if (direct) {
-            val b = JSONObject().put("url", downloadUrl).put("filename", fileName).toString()
-            ioConn("/api/proxy/file", "POST", b, "audio/mpeg,audio/*;q=0.9,*/*;q=0.8", 180000)
-        } else {
-            ioConn(downloadUrl, "GET", null, "audio/mpeg,audio/*;q=0.9,*/*;q=0.8", 180000)
+        fun attempt(label: String, mk: () -> HttpURLConnection): Boolean {
+            val c = try { mk() } catch (e: Exception) {
+                problems.add("$label: " + (e.message ?: e.javaClass.simpleName).take(60)); return false
+            }
+            return try {
+                val err = ioStream(c, dest, onProgress)
+                if (err == null) true else { problems.add("$label: $err"); false }
+            } catch (e: Exception) {
+                problems.add("$label: " + (e.message ?: e.javaClass.simpleName).take(60)); false
+            } finally {
+                c.disconnect()
+            }
         }
-        try {
-            val err = ioStream(c3, dest, onProgress)
-            if (err == null) return null
-            problems.add((if (direct) "proxy" else hostTag(downloadUrl)) + ": " + err)
-        } catch (e: Exception) {
-            problems.add("proxy: " + (e.message ?: e.javaClass.simpleName).take(80))
-        } finally {
-            c3.disconnect()
-        }
+        val acceptAudio = "audio/mpeg,audio/*;q=0.9,*/*;q=0.8"
+        fun viaProxy(u: String) = ioConn(
+            "/api/proxy/file", "POST",
+            JSONObject().put("url", u).put("filename", fileName).toString(), acceptAudio, 180000
+        )
 
-        // 3b) fallback: try the audio/download URLs directly, then through the page WebView.
+        // 3a) the route the service itself chose
+        val first = attempt(if (direct) "proxy(direct)" else hostTag(downloadUrl)) {
+            if (direct) viaProxy(downloadUrl) else ioConn(downloadUrl, "GET", null, acceptAudio, 180000)
+        }
+        if (first) return null
+
+        // 3a2) the service's server downloads it for us (works when the CDN blocks the phone)
+        if (!direct && attempt("proxy") { viaProxy(downloadUrl) }) return null
+        if (audioUrl.startsWith("http") && audioUrl != downloadUrl &&
+            attempt("proxy(audio)") { viaProxy(audioUrl) }) return null
+
+        // 3a3) bare request with no Origin/Referer, in case the CDN rejects foreign referers
+        if (downloadUrl.startsWith("http") && attempt("plain") {
+                val c = URL(downloadUrl).openConnection() as HttpURLConnection
+                c.instanceFollowRedirects = true
+                c.connectTimeout = 20000
+                c.readTimeout = 180000
+                c.setRequestProperty("User-Agent", Net.UA)
+                c.setRequestProperty("Accept", "*/*")
+                c
+            }) return null
+
+        // 3b) the audio link itself, fetched like Suno's own player would (browser identity)
         val urls = LinkedHashSet<String>()
         if (audioUrl.startsWith("http")) urls.add(audioUrl)
         if (downloadUrl.startsWith("http")) urls.add(downloadUrl)
         for (u in urls) {
-            val browser = info.web
-            val cookies = browser?.cookieHeader(u) ?: ""
-            val ua = browser?.userAgent ?: Net.UA
-            val directError = fetch(u, dest, ua, cookies, onProgress)
-            if (directError == null && sniffExtension(dest) != null && dest.length() >= 50_000L) {
-                return null
-            }
-            problems.add(hostTag(u) + " مستقیم: " + (directError ?: "فایل صوتی معتبر نبود"))
-            if (browser != null) {
-                val browserError = browser.fetchViaPage(u, dest, onProgress)
-                if (browserError == null && sniffExtension(dest) != null && dest.length() >= 50_000L) {
-                    return null
-                }
-                problems.add(hostTag(u) + " مرورگر: " + (browserError ?: "فایل صوتی معتبر نبود").take(60))
+            val web = info.web
+            val cookies = web?.cookieHeader(u) ?: ""
+            val ua = web?.userAgent ?: Net.UA
+            val e1 = fetch(u, dest, ua, cookies, onProgress)
+            if (e1 == null && sniffExtension(dest) != null) return null
+            problems.add(hostTag(u) + " مستقیم: " + (e1 ?: "فایل صوتی نبود"))
+            if (web != null) {
+                val e2 = web.fetchViaPage(u, dest, onProgress)
+                if (e2 == null && sniffExtension(dest) != null) return null
+                problems.add(hostTag(u) + " مرورگر: " + (e2 ?: "فایل صوتی نبود").take(60))
             }
         }
-        return "دریافت فایل: " + problems.joinToString(" | ")
+        return "دریافت فایل (direct=$direct): " + problems.joinToString(" | ")
     }
 
     /**
