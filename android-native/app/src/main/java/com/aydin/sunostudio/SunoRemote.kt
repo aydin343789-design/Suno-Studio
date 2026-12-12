@@ -60,6 +60,9 @@ object SunoRemote {
             c.readTimeout = 35000
             c.doOutput = true
             c.setRequestProperty("User-Agent", UA)
+            c.setRequestProperty("Origin", BASE)
+            c.setRequestProperty("Referer", "$BASE/")
+            c.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
             c.setRequestProperty("Accept", "application/json")
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             val body = JSONObject().put("url", pageUrl).toString().toByteArray(Charsets.UTF_8)
@@ -89,6 +92,9 @@ object SunoRemote {
             c.connectTimeout = 25000
             c.readTimeout = 600000
             c.setRequestProperty("User-Agent", UA)
+            c.setRequestProperty("Origin", BASE)
+            c.setRequestProperty("Referer", "$BASE/")
+            c.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
             c.setRequestProperty("Accept", "text/event-stream")
             val code = c.responseCode
             if (code !in 200..299) {
@@ -132,6 +138,9 @@ object SunoRemote {
             c.connectTimeout = 25000
             c.readTimeout = 180000
             c.setRequestProperty("User-Agent", UA)
+            c.setRequestProperty("Origin", BASE)
+            c.setRequestProperty("Referer", "$BASE/")
+            c.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
             c.setRequestProperty("Accept", "*/*")
             val code = c.responseCode
             if (code !in 200..299) {
