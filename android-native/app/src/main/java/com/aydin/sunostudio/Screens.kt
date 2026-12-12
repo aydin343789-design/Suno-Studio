@@ -72,38 +72,70 @@ class SunoScreen(act: MainActivity) : Screen(act) {
         act.hideKeyboard()
         setWorking(true)
         status.bar.setIndeterminate()
-        status.info("در حال خواندن اطلاعات آهنگ…")
+        status.info("در حال اتصال به دانلودر Suno…")
         thread(name = "suno-download") {
-            var info: SunoInfo? = null
             try {
-                val resolved = Suno.resolve(act, page)
-                info = resolved
-                act.runOnUiThread {
-                    preview.filled(resolved.title, resolved.artist.ifBlank { "Suno" })
-                    status.info("در حال دریافت فایل صوتی…")
-                }
-                if (resolved.image.isNotBlank()) {
-                    val bmp = Net.loadBitmap(resolved.image, 300)
-                    if (bmp != null) act.runOnUiThread { preview.setCover(bmp) }
-                }
-                val result = Suno.download(act, resolved) { p, msg ->
-                    act.runOnUiThread {
-                        if (p < 0f) status.bar.setIndeterminate() else status.bar.setProgress(p)
-                        val pct = if (p in 0.01f..0.99f) " " + (p * 100).toInt().toString().fa() + "٪" else ""
-                        status.info(msg + pct)
+                var saved: Pair<Uri, String>? = null
+                try {
+                    saved = SunoRemote.download(
+                        act,
+                        page,
+                        { title, artist ->
+                            act.runOnUiThread {
+                                preview.filled(title, artist.ifBlank { "Suno" })
+                                status.info("اطلاعات آهنگ دریافت شد؛ در حال ذخیره روی گوشی…")
+                            }
+                        },
+                        { p, msg ->
+                            act.runOnUiThread {
+                                if (p < 0f) status.bar.setIndeterminate() else status.bar.setProgress(p)
+                                val pct = if (p in 0.01f..0.99f) " " + (p * 100).toInt().toString().fa() + "٪" else ""
+                                status.info(msg + pct)
+                            }
+                        }
+                    )
+                } catch (remote: Throwable) {
+                    try {
+                        act.runOnUiThread {
+                            status.bar.setIndeterminate()
+                            status.info("سرویس آنلاین در دسترس نبود؛ در حال امتحان موتور داخلی گوشی…")
+                        }
+                        val info = Suno.resolve(act, page)
+                        act.runOnUiThread {
+                            preview.filled(info.title, info.artist.ifBlank { "Suno" })
+                            status.info("در حال دریافت مستقیم آهنگ روی گوشی…")
+                        }
+                        if (info.image.isNotBlank()) {
+                            val bmp = Net.loadBitmap(info.image, 300)
+                            if (bmp != null) act.runOnUiThread { preview.setCover(bmp) }
+                        }
+                        saved = Suno.download(act, info) { p, msg ->
+                            act.runOnUiThread {
+                                if (p < 0f) status.bar.setIndeterminate() else status.bar.setProgress(p)
+                                val pct = if (p in 0.01f..0.99f) " " + (p * 100).toInt().toString().fa() + "٪" else ""
+                                status.info(msg + pct)
+                            }
+                        }
+                        info.web?.close()
+                    } catch (local: Throwable) {
+                        throw IllegalStateException(
+                            "سرویس Suno: " + (remote.message ?: remote.javaClass.simpleName).take(160) +
+                                "\nمسیر مستقیم گوشی: " + (local.message ?: local.javaClass.simpleName).take(160)
+                        )
                     }
                 }
+
+                val output = saved ?: throw IllegalStateException("فایل خروجی Suno ساخته نشد.")
                 act.runOnUiThread {
                     status.bar.setProgress(1f)
-                    status.good("ذخیره شد: " + result.second + "\nپوشهٔ Music/Suno Studio — برای پخش روی کارت بزنید.")
-                    preview.setOnClickListener { openFile(result.first, result.second) }
+                    status.good("ذخیره شد: " + output.second + "\nپوشهٔ Music/Suno Studio — برای پخش روی کارت بزنید.")
+                    preview.setOnClickListener { openFile(output.first, output.second) }
                     setWorking(false)
                 }
             } catch (e: Throwable) {
-                info?.web?.close()
                 act.runOnUiThread {
                     status.bar.reset()
-                    status.bad(e.message ?: "خطای ناشناخته")
+                    status.bad(e.message ?: "دانلود Suno ناموفق بود.")
                     setWorking(false)
                 }
             }
