@@ -11,16 +11,15 @@ android {
         applicationId = "com.aydin.sunostudio"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "3.0.1"
+        versionCode = 9
+        versionName = "3.1.0"
 
-        // yt-dlp + Python + FFmpeg are bundled per ABI; keep only the real phone ABIs to limit APK size.
+        // Target modern 64-bit ARM phones (including Samsung Galaxy A04) to keep the APK compact.
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a")
         }
     }
 
-    // The bundled yt-dlp/Python/FFmpeg binaries must be extracted to disk to be executable.
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -65,7 +64,6 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("org.jsoup:jsoup:1.18.3")
-    // yt-dlp engine (YouTube / Instagram / Facebook) + bundled FFmpeg (MP3 conversion, stream merging)
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
 }
